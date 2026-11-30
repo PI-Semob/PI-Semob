@@ -7,7 +7,10 @@ import 'dashboard_service.dart';
 
 const _azulEscuro = Color(0xFF173F68);
 const _azul = Color(0xFF1976B9);
-const _azulClaro = Color(0xFF79A9CF);
+const _verde = Color(0xFF159A80);
+const _coral = Color(0xFFD96B54);
+const _turquesa = Color(0xFF1B9A9A);
+const _violeta = Color(0xFF8064A2);
 const _textoSuave = Color(0xFF667D95);
 
 class DashboardFiltro extends StatelessWidget {
@@ -55,13 +58,13 @@ class DashboardIndicadoresCards extends StatelessWidget {
   Widget build(BuildContext context) => _indicadores(resumo);
 }
 
-class DashboardEvolucao extends StatelessWidget {
-  const DashboardEvolucao({super.key, required this.pontos});
+class DashboardSemana extends StatelessWidget {
+  const DashboardSemana({super.key, required this.dias});
 
-  final List<EvolucaoPonto> pontos;
+  final List<DiaSemanaResumo> dias;
 
   @override
-  Widget build(BuildContext context) => _evolucao(pontos);
+  Widget build(BuildContext context) => _semana(dias);
 }
 
 class DashboardFaixas extends StatelessWidget {
@@ -155,26 +158,30 @@ Widget _indicadores(DashboardResumo resumo) {
       dados.viagensProgramadas == null
           ? '—'
           : _inteiro(dados.viagensProgramadas!),
-      Icons.event_note_outlined
+      Icons.event_note_outlined,
+      _azul,
     ),
     (
       'Viagens realizadas',
       dados.viagensRealizadas == null
           ? '—'
           : _inteiro(dados.viagensRealizadas!),
-      Icons.directions_bus_outlined
+      Icons.directions_bus_outlined,
+      _verde,
     ),
     (
       'Quilometragem total',
       dados.quilometragemTotal == null
           ? '—'
           : '${_decimal(dados.quilometragemTotal!)} km',
-      Icons.route_outlined
+      Icons.route_outlined,
+      _turquesa,
     ),
     (
       'Passageiros',
       dados.totalPassageiros == null ? '—' : _inteiro(dados.totalPassageiros!),
-      Icons.groups_outlined
+      Icons.groups_outlined,
+      _violeta,
     ),
   ];
   return LayoutBuilder(builder: (context, constraints) {
@@ -191,72 +198,126 @@ Widget _indicadores(DashboardResumo resumo) {
       children: itens
           .map((item) => SizedBox(
                 width: larguraCard,
-                child: _painel(
-                    child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Icon(item.$3, color: _azul, size: 25),
-                    const SizedBox(height: 13),
-                    Text(item.$1,
-                        style:
-                            const TextStyle(color: _textoSuave, fontSize: 13)),
-                    const SizedBox(height: 6),
-                    Text(item.$2,
-                        style: const TextStyle(
-                          color: _azulEscuro,
-                          fontSize: 24,
-                          fontWeight: FontWeight.bold,
-                        )),
-                  ],
-                )),
+                child: Container(
+                  padding: const EdgeInsets.all(16),
+                  decoration: BoxDecoration(
+                    color: Colors.white,
+                    border: Border.all(color: const Color(0xFFD9E3EC)),
+                    borderRadius: BorderRadius.circular(12),
+                    boxShadow: const [
+                      BoxShadow(
+                        color: Color(0x0A173F68),
+                        blurRadius: 12,
+                        offset: Offset(0, 3),
+                      ),
+                    ],
+                  ),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Row(
+                        children: [
+                          Container(
+                            width: 42,
+                            height: 42,
+                            decoration: BoxDecoration(
+                              color: item.$4.withOpacity(.12),
+                              borderRadius: BorderRadius.circular(12),
+                            ),
+                            child: Icon(item.$3, color: item.$4, size: 23),
+                          ),
+                          const Spacer(),
+                          Container(
+                            width: 28,
+                            height: 4,
+                            decoration: BoxDecoration(
+                              color: item.$4,
+                              borderRadius: BorderRadius.circular(4),
+                            ),
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 16),
+                      Text(item.$1,
+                          style: const TextStyle(
+                              color: _textoSuave, fontSize: 13)),
+                      const SizedBox(height: 5),
+                      Text(item.$2,
+                          style: const TextStyle(
+                            color: _azulEscuro,
+                            fontSize: 24,
+                            fontWeight: FontWeight.bold,
+                          )),
+                    ],
+                  ),
+                ),
               ))
           .toList(),
     );
   });
 }
 
-Widget _evolucao(List<EvolucaoPonto> pontos) {
+Widget _semana(List<DiaSemanaResumo> dias) {
   return _painel(
       child: Column(
     crossAxisAlignment: CrossAxisAlignment.start,
     children: [
-      _tituloPainel('Evolução diária', 'Viagens programadas e realizadas'),
+      _tituloPainel('Ritmo de viagens por dia',
+          'Média de viagens realizadas em cada dia da semana, conforme os filtros'),
       const SizedBox(height: 12),
-      if (pontos.isEmpty)
+      if (dias.isEmpty)
         const SizedBox(
             height: 250,
-            child: Center(child: Text('Sem dados diários neste período.')))
-      else ...[
-        _legenda([
-          ('Programadas', _azulClaro),
-          ('Realizadas', _azulEscuro),
-        ]),
-        const SizedBox(height: 20),
-        SizedBox(
-          height: 250,
-          child: LineChart(_dadosLinha(pontos)),
-        ),
-      ],
+            child:
+                Center(child: Text('Sem dados para os filtros selecionados.')))
+      else
+        SizedBox(height: 270, child: BarChart(_dadosSemana(dias))),
     ],
   ));
 }
 
-LineChartData _dadosLinha(List<EvolucaoPonto> pontos) {
-  final maior = pontos.fold<int>(
-      1,
-      (atual, ponto) => math.max(
-            atual,
-            math.max(ponto.viagensProgramadas, ponto.viagensRealizadas),
-          ));
-  final passo = math.max(1, (pontos.length / 6).ceil());
-  final maxY = maior * 1.12;
-  return LineChartData(
-    minX: 0,
-    maxX: math.max(1, pontos.length - 1).toDouble(),
+BarChartData _dadosSemana(List<DiaSemanaResumo> dias) {
+  final porDia = {for (final item in dias) item.diaSemana: item};
+  final maior =
+      dias.fold<double>(1, (atual, item) => math.max(atual, item.mediaViagens));
+  final maxY = maior == 1 ? 2.0 : maior * 1.18;
+  final intervaloY = math.max(1.0, (maxY / 4).ceilToDouble());
+  const nomes = ['Seg', 'Ter', 'Qua', 'Qui', 'Sex', 'Sáb', 'Dom'];
+  return BarChartData(
     minY: 0,
     maxY: maxY,
+    alignment: BarChartAlignment.spaceAround,
     gridData: const FlGridData(drawVerticalLine: false),
     borderData: FlBorderData(show: false),
+    barTouchData: BarTouchData(
+      touchTooltipData: BarTouchTooltipData(
+        getTooltipColor: (_) => Colors.white,
+        tooltipBorderRadius: BorderRadius.circular(8),
+        tooltipBorder: const BorderSide(color: Color(0xFFD9E3EC)),
+        tooltipPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
+        fitInsideHorizontally: true,
+        fitInsideVertically: true,
+        getTooltipItem: (grupo, _, barra, __) {
+          final item = porDia[grupo.x + 1];
+          if (item == null) {
+            return BarTooltipItem(
+              '${nomes[grupo.x]}\nSem registros',
+              const TextStyle(color: _azulEscuro, fontSize: 12),
+            );
+          }
+          return BarTooltipItem(
+            '${nomes[grupo.x]}\n'
+            'Média: ${_decimal(barra.toY)} viagens/dia\n'
+            'Em ${item.diasComDados} dia(s), total de ${_inteiro(item.totalViagens)}',
+            const TextStyle(
+              color: _azulEscuro,
+              fontSize: 12,
+              fontWeight: FontWeight.w600,
+            ),
+          );
+        },
+      ),
+    ),
     titlesData: FlTitlesData(
       topTitles: const AxisTitles(sideTitles: SideTitles(showTitles: false)),
       rightTitles: const AxisTitles(sideTitles: SideTitles(showTitles: false)),
@@ -264,7 +325,7 @@ LineChartData _dadosLinha(List<EvolucaoPonto> pontos) {
           sideTitles: SideTitles(
         showTitles: true,
         reservedSize: 44,
-        interval: math.max(1, maxY / 4),
+        interval: intervaloY,
         getTitlesWidget: (valor, _) => Text(
           _rotuloEixo(valor),
           style: const TextStyle(fontSize: 10, color: _textoSuave),
@@ -273,40 +334,28 @@ LineChartData _dadosLinha(List<EvolucaoPonto> pontos) {
       bottomTitles: AxisTitles(
           sideTitles: SideTitles(
         showTitles: true,
-        reservedSize: 28,
+        reservedSize: 26,
         interval: 1,
         getTitlesWidget: (valor, _) {
           final indice = valor.toInt();
-          if (indice < 0 || indice >= pontos.length || indice % passo != 0) {
+          if (indice < 0 || indice >= nomes.length) {
             return const SizedBox.shrink();
           }
-          final data = pontos[indice].data;
-          return Text(
-            data.length >= 10 ? data.substring(8, 10) : data,
-            style: const TextStyle(fontSize: 10, color: _textoSuave),
-          );
+          return Text(nomes[indice],
+              style: const TextStyle(fontSize: 10, color: _textoSuave));
         },
       )),
     ),
-    lineBarsData: [
-      LineChartBarData(
-        spots: [
-          for (var i = 0; i < pontos.length; i++)
-            FlSpot(i.toDouble(), pontos[i].viagensProgramadas.toDouble())
-        ],
-        color: _azulClaro,
-        barWidth: 2.5,
-        dotData: const FlDotData(show: false),
-      ),
-      LineChartBarData(
-        spots: [
-          for (var i = 0; i < pontos.length; i++)
-            FlSpot(i.toDouble(), pontos[i].viagensRealizadas.toDouble())
-        ],
-        color: _azulEscuro,
-        barWidth: 2.5,
-        dotData: const FlDotData(show: false),
-      ),
+    barGroups: [
+      for (var i = 0; i < nomes.length; i++)
+        BarChartGroupData(x: i, barRods: [
+          BarChartRodData(
+            toY: porDia[i + 1]?.mediaViagens ?? 0,
+            color: _coral,
+            width: 22,
+            borderRadius: const BorderRadius.vertical(top: Radius.circular(5)),
+          ),
+        ]),
     ],
   );
 }
@@ -374,7 +423,7 @@ BarChartData _dadosBarras(List<FaixaHorariaResumo> faixas) {
         BarChartGroupData(x: i, barRods: [
           BarChartRodData(
             toY: faixas[i].numeroViagens.toDouble(),
-            color: _azul,
+            color: _turquesa,
             width: faixas.length > 16 ? 10 : 18,
             borderRadius: const BorderRadius.vertical(top: Radius.circular(4)),
           )
@@ -440,21 +489,6 @@ Widget _tituloPainel(String titulo, String subtitulo) => Column(
         Text(subtitulo,
             style: const TextStyle(color: _textoSuave, fontSize: 12)),
       ],
-    );
-
-Widget _legenda(List<(String, Color)> itens) => Wrap(
-      spacing: 16,
-      children: itens
-          .map((item) => Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Container(width: 12, height: 3, color: item.$2),
-                  const SizedBox(width: 5),
-                  Text(item.$1,
-                      style: const TextStyle(color: _textoSuave, fontSize: 11)),
-                ],
-              ))
-          .toList(),
     );
 
 Widget _painel({required Widget child}) => Container(

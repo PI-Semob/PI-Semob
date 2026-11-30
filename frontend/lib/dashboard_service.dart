@@ -70,6 +70,20 @@ class FaixaHorariaResumo {
   final int numeroViagens;
 }
 
+class DiaSemanaResumo {
+  const DiaSemanaResumo({
+    required this.diaSemana,
+    required this.mediaViagens,
+    required this.totalViagens,
+    required this.diasComDados,
+  });
+
+  final int diaSemana;
+  final double mediaViagens;
+  final int totalViagens;
+  final int diasComDados;
+}
+
 class LinhaResumo {
   const LinhaResumo(this.linha, this.numeroViagens);
 
@@ -83,6 +97,7 @@ class DashboardResumo {
     required this.abrangencia,
     required this.indicadores,
     required this.evolucao,
+    required this.diasSemana,
     required this.faixasHorarias,
     required this.linhas,
   });
@@ -91,6 +106,7 @@ class DashboardResumo {
   final String? abrangencia;
   final DashboardIndicadores indicadores;
   final List<EvolucaoPonto> evolucao;
+  final List<DiaSemanaResumo> diasSemana;
   final List<FaixaHorariaResumo> faixasHorarias;
   final List<LinhaResumo> linhas;
 }
@@ -153,9 +169,8 @@ class DashboardService {
       final indicadores = _mapa(corpo['indicadores']);
       return DashboardResumo(
         periodo: _texto(corpo['periodo']),
-        abrangencia: corpo['abrangencia'] == null
-            ? null
-            : _texto(corpo['abrangencia']),
+        abrangencia:
+            corpo['abrangencia'] == null ? null : _texto(corpo['abrangencia']),
         indicadores: DashboardIndicadores(
           viagensProgramadas:
               _numeroOpcional(indicadores['viagens_programadas'])?.toInt(),
@@ -173,6 +188,15 @@ class DashboardService {
             data: _texto(ponto['data']),
             viagensProgramadas: _numero(ponto['viagens_programadas']).toInt(),
             viagensRealizadas: _numero(ponto['viagens_realizadas']).toInt(),
+          );
+        }).toList(),
+        diasSemana: _lista(corpo['dias_semana'] ?? const []).map((item) {
+          final dia = _mapa(item);
+          return DiaSemanaResumo(
+            diaSemana: _numero(dia['dia_semana']).toInt(),
+            mediaViagens: _numero(dia['media_viagens']).toDouble(),
+            totalViagens: _numero(dia['total_viagens']).toInt(),
+            diasComDados: _numero(dia['dias_com_dados']).toInt(),
           );
         }).toList(),
         faixasHorarias: _lista(corpo['faixas_horarias']).map((item) {
