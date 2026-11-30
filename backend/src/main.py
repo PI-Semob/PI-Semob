@@ -5,11 +5,14 @@ import json
 import logging
 import os
 import re
-import urllib.error
-import urllib.request
+import sys
 from pathlib import Path
-from datetime import date
+from datetime import date, datetime
 from typing import Literal
+
+_CAMINHO_SRC = Path(__file__).resolve().parent
+if str(_CAMINHO_SRC) not in sys.path:
+    sys.path.insert(0, str(_CAMINHO_SRC))
 
 import pandas as pd
 from bs4 import BeautifulSoup
@@ -49,13 +52,26 @@ PADRAO_EMAIL = re.compile(r"^[^\s@]+@[^\s@]+\.[^\s@]+$")
 TOKEN_SECRET = os.getenv("TOKEN_SECRET")
 if not TOKEN_SECRET:
     raise RuntimeError("Configure TOKEN_SECRET no arquivo backend/.env")
+ADMIN_EMAIL = os.getenv("ADMIN_EMAIL", "").strip().lower()
+ADMIN_PASSWORD = os.getenv("ADMIN_PASSWORD", "")
+ADMIN_NAME = os.getenv("ADMIN_NAME", "Administrador SEMOB").strip() or "Administrador SEMOB"
+if bool(ADMIN_EMAIL) != bool(ADMIN_PASSWORD):
+    raise RuntimeError("Configure ADMIN_EMAIL e ADMIN_PASSWORD juntos no arquivo backend/.env")
+if ADMIN_EMAIL and not PADRAO_EMAIL.fullmatch(ADMIN_EMAIL):
+    raise RuntimeError("ADMIN_EMAIL deve conter um endereço de e-mail válido")
+if ADMIN_PASSWORD and len(ADMIN_PASSWORD) < 8:
+    raise RuntimeError("ADMIN_PASSWORD deve ter pelo menos 8 caracteres")
 
 autenticacao_bearer = HTTPBearer(auto_error=False)
 
 
 @app.on_event("startup")
 def preparar_indices_de_consulta():
-    """Mantém as consultas de período e de listagem limitadas por índices."""
+    try:
+        colecao_usuarios.create_index("email", unique=True)
+    except (PyMongoError, AttributeError):
+        logging.getLogger(__name__).warning("Índice único de e-mail indisponível")
+
     try:
         colecao_relatorios_mensais.create_index([
             ("arquivo_origem", ASCENDING), ("categoria", ASCENDING),
@@ -74,6 +90,9 @@ def preparar_indices_de_consulta():
         ])
     except PyMongoError:
         logging.getLogger(__name__).warning("Índices de consulta indisponíveis")
+
+    if ADMIN_EMAIL:
+        preparar_usuario_administrador()
 
 
 @app.exception_handler(RequestValidationError)
@@ -128,37 +147,93 @@ class AnaliseRelatoriosEntrada(BaseModel):
 
 
 def _gerar_analise_ia(estatisticas):
-    chave = os.getenv("OPENAI_API_KEY")
+    chave = os.getenv("BARO_API_KEY")
     if not chave:
-        raise HTTPException(503, "Análise por IA indisponível: configure OPENAI_API_KEY no backend.")
-    modelo = os.getenv("OPENAI_MODEL", "gpt-4.1-mini")
-    payload = json.dumps({
-        "model": modelo,
-        "messages": [
-            {"role": "system", "content": (
-                "Você é analista de dados de transporte público. Analise apenas os "
-                "indicadores estatísticos já calculados enviados pelo sistema. "
-                "Não invente causas nem recompute totais. Em português claro, "
-                "apresente: resumo, principais tendências, anomalias e limitações "
-                "dos dados. Trate previsões lineares como extrapolações incertas, "
-                "não como garantias. Cite valores e períodos concretos quando existirem. "
-                "Se houver poucos dados, diga isso explicitamente."
-            )},
-            {"role": "user", "content": json.dumps(estatisticas, ensure_ascii=False)},
-        ],
-        "temperature": 0.2,
-    }).encode("utf-8")
-    pedido = urllib.request.Request(
-        "https://api.openai.com/v1/chat/completions", data=payload,
-        headers={"Authorization": f"Bearer {chave}", "Content-Type": "application/json"},
-        method="POST",
+        logging.getLogger(__name__).error("BARO_API_KEY não configurada para análise de relatórios")
+        raise HTTPException(503, "A conclusão automática está indisponível no momento. Tente novamente mais tarde.")
+    modelo = os.getenv("BARO_MODEL", "google/gemma-3-27b")
+    base_url = os.getenv("BARO_API_BASE_URL", "https://ia.maua.br/api/v1")
+    def selecionar(dados, campos):
+        if not isinstance(dados, dict):
+            return {}
+        return {campo: dados[campo] for campo in campos if dados.get(campo) is not None}
+
+    compacto = {
+        "periodo": estatisticas.get("periodo_analisado"),
+        "dias_com_operacao": estatisticas.get("periodos_com_operacao"),
+        "viagens": selecionar(
+            estatisticas.get("viagens_realizadas"),
+            ("amostras", "media", "mediana", "minimo", "maximo"),
+        ),
+        "quilometragem_km": selecionar(
+            estatisticas.get("quilometragem_km"),
+            ("amostras", "media", "mediana", "minimo", "maximo"),
+        ),
+        "taxa_realizacao_percentual": estatisticas.get("taxa_realizacao_percentual"),
+        "km_por_viagem": estatisticas.get("km_por_viagem"),
+        "passageiros_por_viagem": estatisticas.get("passageiros_por_viagem"),
+        "variacao_ultimo_periodo_percentual": estatisticas.get(
+            "variacao_ultimo_periodo_percentual"
+        ),
+        "medias_por_dia_da_semana": estatisticas.get("medias_por_dia_da_semana"),
+        "previsoes": [],
+    }
+    projecoes = estatisticas.get("projecoes_temporais")
+    if isinstance(projecoes, list):
+        for previsao in projecoes[:3]:
+            if isinstance(previsao, dict):
+                pontos = previsao.get("previsoes")
+                compacto["previsoes"].append({
+                    "indicador": previsao.get("indicador"),
+                    "dias_com_dados": previsao.get("n"),
+                    "proximos_dias": pontos[:3] if isinstance(pontos, list) else [],
+                })
+    if isinstance(estatisticas.get("totais"), dict):
+        compacto["totais"] = selecionar(
+            estatisticas["totais"],
+            (
+                "viagens_programadas",
+                "viagens_realizadas",
+                "quilometragem_total",
+                "total_passageiros",
+                "dias_com_dados",
+            ),
+        )
+    dados_ia = json.dumps(compacto, ensure_ascii=False, separators=(",", ":"))
+    instrucoes = (
+        "Escreva em português uma conclusão prática de até três parágrafos curtos "
+        "sobre os dados de transporte. Cite valores quando úteis, distinga previsões "
+        "de fatos observados e não invente causas. Não mencione métodos estatísticos.\n"
+        f"Dados: {dados_ia}"
     )
+    mensagens = [{"role": "user", "content": instrucoes}]
     try:
-        with urllib.request.urlopen(pedido, timeout=45) as resposta:
-            dados = json.loads(resposta.read().decode("utf-8"))
-        return dados["choices"][0]["message"]["content"]
-    except (urllib.error.URLError, TimeoutError, KeyError, IndexError, ValueError) as erro:
-        logging.getLogger(__name__).exception("Falha ao consultar serviço de análise por IA")
+        from openai import OpenAI, OpenAIError
+
+        with OpenAI(base_url=base_url, api_key=chave, timeout=45) as cliente:
+            resposta = cliente.chat.completions.create(
+                model=modelo,
+                messages=mensagens,
+                temperature=0.2,
+                max_tokens=700,
+            )
+        conclusao = resposta.choices[0].message.content
+        if not conclusao:
+            raise ValueError("A Barô retornou uma conclusão vazia")
+        return conclusao
+    except ImportError as erro:
+        logging.getLogger(__name__).exception("SDK OpenAI indisponível para análise por IA")
+        raise HTTPException(503, "A análise automática está indisponível no momento.") from erro
+    except (OpenAIError, TimeoutError, IndexError, ValueError) as erro:
+        resposta_http = getattr(erro, "response", None)
+        logging.getLogger(__name__).exception(
+            "Falha ao consultar serviço de análise por IA (HTTP %s, request_id=%s, corpo=%r, prompt_chars=%d): %s",
+            getattr(erro, "status_code", None),
+            getattr(erro, "request_id", None),
+            getattr(erro, "body", None) or getattr(resposta_http, "text", None),
+            len(instrucoes),
+            erro,
+        )
         raise HTTPException(502, "Não foi possível gerar a análise por IA agora.") from erro
 
 
@@ -166,6 +241,72 @@ class UsuarioResumo(BaseModel):
     id: str
     nome: str
     email: str
+    papel: Literal["admin", "gestor"] = "gestor"
+    ativo: bool = True
+
+
+class UsuarioAdminResumo(UsuarioResumo):
+    cpf: str | None = None
+    celular: str | None = None
+
+
+class UsuarioAdminCriacao(BaseModel):
+    nome: str = Field(min_length=1, max_length=120)
+    cpf: str | None = Field(default=None, pattern=r"^\d{11}$")
+    email: str = Field(min_length=3, max_length=254)
+    celular: str | None = Field(default=None, pattern=r"^\d{11}$")
+    senha: str = Field(min_length=8, max_length=128)
+    papel: Literal["admin", "gestor"] = "gestor"
+    ativo: bool = True
+
+    @field_validator("nome", mode="before")
+    @classmethod
+    def limpar_nome(cls, valor):
+        return valor.strip() if isinstance(valor, str) else valor
+
+    @field_validator("email", mode="before")
+    @classmethod
+    def normalizar_e_validar_email(cls, valor):
+        if not isinstance(valor, str):
+            return valor
+        email = valor.strip().lower()
+        if not PADRAO_EMAIL.fullmatch(email):
+            raise ValueError("E-mail inválido")
+        return email
+
+
+class UsuarioAdminAtualizacao(BaseModel):
+    nome: str | None = Field(default=None, min_length=1, max_length=120)
+    cpf: str | None = Field(default=None, pattern=r"^\d{11}$")
+    email: str | None = Field(default=None, min_length=3, max_length=254)
+    celular: str | None = Field(default=None, pattern=r"^\d{11}$")
+    senha: str | None = Field(default=None, min_length=8, max_length=128)
+    papel: Literal["admin", "gestor"] | None = None
+    ativo: bool | None = None
+
+    @field_validator("nome", mode="before")
+    @classmethod
+    def limpar_nome(cls, valor):
+        return valor.strip() if isinstance(valor, str) else valor
+
+    @field_validator("email", mode="before")
+    @classmethod
+    def normalizar_e_validar_email(cls, valor):
+        if valor is None or not isinstance(valor, str):
+            return valor
+        email = valor.strip().lower()
+        if not PADRAO_EMAIL.fullmatch(email):
+            raise ValueError("E-mail inválido")
+        return email
+
+
+class ExclusaoDadosEntrada(BaseModel):
+    arquivo_origem: str = Field(min_length=1, max_length=500)
+
+    @field_validator("arquivo_origem", mode="before")
+    @classmethod
+    def limpar_arquivo_origem(cls, valor):
+        return valor.strip() if isinstance(valor, str) else valor
 
 
 class CadastroResposta(BaseModel):
@@ -194,7 +335,36 @@ def usuario_autenticado(
             detail="Token ausente ou inválido",
             headers={"WWW-Authenticate": "Bearer"},
         )
+    try:
+        usuario = colecao_usuarios.find_one({"_id": ObjectId(usuario_id)})
+    except (TypeError, ValueError):
+        usuario = None
+    except PyMongoError as erro:
+        raise HTTPException(503, "Não foi possível validar a sessão") from erro
+    if not usuario or usuario.get("ativo", True) is False:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Sessão inválida ou usuário inativo",
+            headers={"WWW-Authenticate": "Bearer"},
+        )
     return usuario_id
+
+
+def administrador_autenticado(
+    usuario_id: str = Depends(usuario_autenticado),
+):
+    try:
+        usuario = colecao_usuarios.find_one({"_id": ObjectId(usuario_id)})
+    except (TypeError, ValueError):
+        usuario = None
+    except PyMongoError as erro:
+        raise HTTPException(503, "Não foi possível validar o administrador") from erro
+
+    if not usuario or usuario.get("ativo", True) is False:
+        raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Sessão inválida ou usuário inativo")
+    if usuario.get("papel", "gestor") != "admin":
+        raise HTTPException(status.HTTP_403_FORBIDDEN, "Acesso restrito a administradores")
+    return usuario
 
 
 def formatar_usuario(usuario):
@@ -202,7 +372,83 @@ def formatar_usuario(usuario):
         "id": str(usuario.get("_id", "")),
         "nome": usuario.get("nome", "Sem Nome"),
         "email": usuario.get("email", "Sem Email"),
+        "papel": usuario.get("papel", "gestor"),
+        "ativo": usuario.get("ativo", True),
     }
+
+
+def formatar_usuario_admin(usuario):
+    return {
+        **formatar_usuario(usuario),
+        "cpf": usuario.get("cpf"),
+        "celular": usuario.get("celular"),
+    }
+
+
+def preparar_usuario_administrador():
+    try:
+        existente = colecao_usuarios.find_one({"email": ADMIN_EMAIL})
+        if existente:
+            colecao_usuarios.update_one(
+                {"_id": existente["_id"]},
+                {"$set": {"papel": "admin", "ativo": True}},
+            )
+            return
+
+        colecao_usuarios.insert_one({
+            "nome": ADMIN_NAME,
+            "email": ADMIN_EMAIL,
+            "senha_hash": password_hash.hash(ADMIN_PASSWORD),
+            "papel": "admin",
+            "ativo": True,
+        })
+    except DuplicateKeyError:
+        colecao_usuarios.update_one(
+            {"email": ADMIN_EMAIL},
+            {"$set": {"papel": "admin", "ativo": True}},
+        )
+    except PyMongoError as erro:
+        logging.getLogger(__name__).error("Não foi possível preparar o admin: %s", erro)
+        raise
+
+
+def obter_usuario_por_id(usuario_id: str):
+    try:
+        object_id = ObjectId(usuario_id)
+    except (TypeError, ValueError) as erro:
+        raise HTTPException(404, "Usuário não encontrado") from erro
+    try:
+        usuario = colecao_usuarios.find_one({"_id": object_id})
+    except PyMongoError as erro:
+        raise HTTPException(503, "Não foi possível consultar o usuário") from erro
+    if not usuario:
+        raise HTTPException(404, "Usuário não encontrado")
+    return usuario
+
+
+def proteger_ultimo_administrador(usuario, *, papel=None, ativo=None, excluir=False):
+    era_admin_ativo = (
+        usuario.get("papel", "gestor") == "admin"
+        and usuario.get("ativo", True) is not False
+    )
+    deixa_de_ser_admin = (
+        excluir
+        or papel == "gestor"
+        or ativo is False
+    )
+    if not era_admin_ativo or not deixa_de_ser_admin:
+        return
+
+    try:
+        outros_admins = colecao_usuarios.count_documents({
+            "_id": {"$ne": usuario["_id"]},
+            "papel": "admin",
+            "ativo": {"$ne": False},
+        })
+    except PyMongoError as erro:
+        raise HTTPException(503, "Não foi possível verificar os administradores") from erro
+    if outros_admins == 0:
+        raise HTTPException(409, "Não é possível remover o último administrador ativo")
 
 
 def senha_valida(senha: str, hash_salvo: str | None):
@@ -230,6 +476,8 @@ def criar_usuario(usuario: UsuarioCadastro):
 
         dados_usuario = usuario.model_dump(exclude={"senha"})
         dados_usuario["senha_hash"] = password_hash.hash(usuario.senha)
+        dados_usuario["papel"] = "gestor"
+        dados_usuario["ativo"] = True
         resultado = colecao_usuarios.insert_one(dados_usuario)
     except HTTPException:
         raise
@@ -260,10 +508,10 @@ def login(credenciais: LoginEntrada):
             detail="Não foi possível realizar o login",
         ) from erro
 
-    if not usuario or not senha_valida(
+    if (not usuario or usuario.get("ativo", True) is False or not senha_valida(
         credenciais.senha,
         usuario.get("senha_hash"),
-    ):
+    )):
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="E-mail ou senha inválidos",
@@ -309,8 +557,9 @@ def alterar_senha(
     return {"mensagem": "Senha alterada com sucesso."}
 
 
-@app.get("/usuarios", response_model=list[UsuarioResumo])
-def listar_usuarios():
+@app.get("/usuarios", response_model=list[UsuarioAdminResumo])
+@app.get("/admin/usuarios", response_model=list[UsuarioAdminResumo])
+def listar_usuarios(_administrador=Depends(administrador_autenticado)):
     try:
         usuarios = list(colecao_usuarios.find())
     except PyMongoError as erro:
@@ -319,7 +568,165 @@ def listar_usuarios():
             detail="Não foi possível listar os usuários",
         ) from erro
 
-    return [formatar_usuario(usuario) for usuario in usuarios]
+    return [formatar_usuario_admin(usuario) for usuario in usuarios]
+
+
+@app.post(
+    "/admin/usuarios",
+    response_model=UsuarioAdminResumo,
+    status_code=status.HTTP_201_CREATED,
+)
+def criar_usuario_admin(
+    dados: UsuarioAdminCriacao,
+    _administrador=Depends(administrador_autenticado),
+):
+    documento = dados.model_dump(exclude={"senha"})
+    documento["senha_hash"] = password_hash.hash(dados.senha)
+    try:
+        if colecao_usuarios.find_one({"email": dados.email}):
+            raise HTTPException(409, "E-mail já cadastrado")
+        resultado = colecao_usuarios.insert_one(documento)
+        documento["_id"] = resultado.inserted_id
+    except HTTPException:
+        raise
+    except DuplicateKeyError as erro:
+        raise HTTPException(409, "E-mail já cadastrado") from erro
+    except PyMongoError as erro:
+        raise HTTPException(503, "Não foi possível criar o usuário") from erro
+    return formatar_usuario_admin(documento)
+
+
+@app.patch("/admin/usuarios/{usuario_id}", response_model=UsuarioAdminResumo)
+def atualizar_usuario_admin(
+    usuario_id: str,
+    dados: UsuarioAdminAtualizacao,
+    administrador=Depends(administrador_autenticado),
+):
+    usuario = obter_usuario_por_id(usuario_id)
+    atualizacoes = dados.model_dump(exclude_unset=True)
+    if not atualizacoes:
+        return formatar_usuario_admin(usuario)
+    for campo in ("nome", "email", "papel", "ativo"):
+        if campo in atualizacoes and atualizacoes[campo] is None:
+            raise HTTPException(400, f"O campo {campo} não pode ser vazio")
+    if (usuario["_id"] == administrador["_id"]
+            and (atualizacoes.get("papel") == "gestor"
+                 or atualizacoes.get("ativo") is False)):
+        raise HTTPException(409, "Use outra conta administradora para alterar seu próprio perfil")
+
+    proteger_ultimo_administrador(
+        usuario,
+        papel=atualizacoes.get("papel"),
+        ativo=atualizacoes.get("ativo"),
+    )
+
+    para_definir = {}
+    para_remover = {}
+    for campo, valor in atualizacoes.items():
+        if campo == "senha":
+            if valor is None:
+                raise HTTPException(400, "Informe uma senha válida")
+            para_definir["senha_hash"] = password_hash.hash(valor)
+        elif valor is None:
+            para_remover[campo] = ""
+        else:
+            para_definir[campo] = valor
+
+    operacao = {}
+    if para_definir:
+        operacao["$set"] = para_definir
+    if para_remover:
+        operacao["$unset"] = para_remover
+    try:
+        colecao_usuarios.update_one({"_id": usuario["_id"]}, operacao)
+        usuario_atualizado = colecao_usuarios.find_one({"_id": usuario["_id"]})
+    except DuplicateKeyError as erro:
+        raise HTTPException(409, "E-mail já cadastrado") from erro
+    except PyMongoError as erro:
+        raise HTTPException(503, "Não foi possível atualizar o usuário") from erro
+    if not usuario_atualizado:
+        raise HTTPException(404, "Usuário não encontrado")
+    return formatar_usuario_admin(usuario_atualizado)
+
+
+@app.delete("/admin/usuarios/{usuario_id}")
+def excluir_usuario_admin(
+    usuario_id: str,
+    administrador=Depends(administrador_autenticado),
+):
+    usuario = obter_usuario_por_id(usuario_id)
+    if usuario["_id"] == administrador["_id"]:
+        raise HTTPException(409, "Não é possível excluir a própria conta administrativa")
+    proteger_ultimo_administrador(usuario, excluir=True)
+    try:
+        resultado = colecao_usuarios.delete_one({"_id": usuario["_id"]})
+    except PyMongoError as erro:
+        raise HTTPException(503, "Não foi possível excluir o usuário") from erro
+    if resultado.deleted_count == 0:
+        raise HTTPException(404, "Usuário não encontrado")
+    return {"mensagem": "Usuário excluído com sucesso"}
+
+
+@app.get("/admin/dados/arquivos")
+def listar_arquivos_de_dados(_administrador=Depends(administrador_autenticado)):
+    pipeline = [
+        {"$match": {"arquivo_origem": {"$type": "string", "$ne": ""}}},
+        {"$group": {
+            "_id": "$arquivo_origem",
+            "quantidade": {"$sum": 1},
+            "categorias": {"$addToSet": "$categoria"},
+            "periodo_inicial": {"$min": {
+                "$ifNull": ["$dados_tratados.data", "$dados_tratados.mes"],
+            }},
+            "periodo_final": {"$max": {
+                "$ifNull": ["$dados_tratados.data", "$dados_tratados.mes"],
+            }},
+        }},
+        {"$sort": {"_id": 1}},
+    ]
+    try:
+        arquivos = list(colecao_relatorios_mensais.aggregate(pipeline))
+    except PyMongoError as erro:
+        raise HTTPException(503, "Não foi possível listar os dados importados") from erro
+
+    def formatar_periodo(valor):
+        if isinstance(valor, datetime):
+            return valor.date().isoformat()
+        if isinstance(valor, date):
+            return valor.isoformat()
+        return valor if isinstance(valor, str) else None
+
+    return [
+        {
+            "arquivo_origem": arquivo["_id"],
+            "quantidade": arquivo["quantidade"],
+            "categorias": sorted(categoria for categoria in arquivo["categorias"]
+                                 if isinstance(categoria, str)),
+            "periodo_inicial": formatar_periodo(arquivo.get("periodo_inicial")),
+            "periodo_final": formatar_periodo(arquivo.get("periodo_final")),
+        }
+        for arquivo in arquivos
+    ]
+
+
+@app.delete("/admin/dados")
+def excluir_dados_de_arquivo(
+    dados: ExclusaoDadosEntrada,
+    _administrador=Depends(administrador_autenticado),
+):
+    try:
+        resultado = colecao_relatorios_mensais.delete_many({
+            "arquivo_origem": dados.arquivo_origem,
+        })
+    except PyMongoError as erro:
+        raise HTTPException(503, "Não foi possível excluir os dados") from erro
+    if resultado.deleted_count == 0:
+        raise HTTPException(404, "Nenhum dado encontrado para esse arquivo")
+    return {
+        "mensagem": "Dados excluídos com sucesso",
+        "arquivo_origem": dados.arquivo_origem,
+        "quantidade_excluida": resultado.deleted_count,
+    }
 
 
 @app.get("/health")
@@ -375,8 +782,6 @@ def consultar_resumo_dashboard(
                 raise HTTPException(400, "Dias da semana devem estar entre 1 e 7.")
         linhas_selecionadas = sorted({linha.strip() for linha in (linhas or "").split(",") if linha.strip()})
         intervalo_personalizado = inicio is not None and fim is not None
-        # Nenhum período ou abrangência representa todos os arquivos importados.
-        # A faixa de datas, quando enviada, também pode atravessar vários meses.
         if intervalo_personalizado:
             periodo = None
         return resumo_dashboard(
@@ -423,12 +828,11 @@ async def analisar_resumo_relatorios(
     entrada: AnaliseRelatoriosEntrada,
     _usuario_id: str = Depends(usuario_autenticado),
 ):
-    """Gera comentário narrativo sobre estatísticas agregadas calculadas no cliente."""
     conteudo = json.dumps(entrada.estatisticas, ensure_ascii=False)
     if len(conteudo) > 30000:
-        raise HTTPException(413, "Resumo estatístico muito extenso para análise.")
+        raise HTTPException(413, "Não foi possível resumir os dados deste período.")
     texto = await asyncio.to_thread(_gerar_analise_ia, entrada.estatisticas)
-    return {"analise": texto, "modelo": os.getenv("OPENAI_MODEL", "gpt-4.1-mini")}
+    return {"analise": texto, "modelo": os.getenv("BARO_MODEL", "google/gemma-3-27b")}
 
 
 @app.get("/relatorios/exportar.csv")
@@ -439,7 +843,6 @@ def baixar_relatorios_csv(
     abrangencia: Literal["Mensal", "Quinzenal"] | None = None,
     _usuario_id: str = Depends(usuario_autenticado),
 ):
-    """Exporta todas as linhas que atendem aos filtros ativos da listagem."""
     try:
         registros = exportar_relatorios_csv(
             colecao_relatorios_mensais, tipo, periodo, linha, abrangencia,
