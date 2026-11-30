@@ -278,7 +278,6 @@ def proximo_periodo(periodo):
 
 
 def _filtro_datas_dashboard(periodo, inicio=None, fim=None):
-    """Combina o mês selecionado com limites de data opcionais."""
     limites = {}
     if periodo:
         limites = {"$gte": f"{periodo}-01", "$lt": f"{proximo_periodo(periodo)}-01"}
@@ -291,7 +290,6 @@ def _filtro_datas_dashboard(periodo, inicio=None, fim=None):
 
 
 def _estagios_dias_semana(dias_semana):
-    """Filtra dias ISO (segunda=1 ... domingo=7) em campos ISO de data."""
     if not dias_semana:
         return []
     dias_mongo = sorted({(dia % 7) + 1 for dia in dias_semana})
@@ -307,7 +305,6 @@ def _estagios_dias_semana(dias_semana):
 
 
 def _estagio_hora_dashboard():
-    """Extrai a hora inicial de faixas textuais ou numéricas."""
     return {"$addFields": {"_hora_dashboard": {"$convert": {
         "input": {"$let": {"vars": {"captura": {"$regexFind": {
             "input": {"$convert": {
@@ -321,7 +318,6 @@ def _estagio_hora_dashboard():
 
 
 def _executar_pipeline_dashboard(colecao, nome, pipeline):
-    """Registra os filtros montados e executa uma agregação do Dashboard."""
     filtros = [estagio["$match"] for estagio in pipeline if "$match" in estagio]
     _logger.debug("Filtros MongoDB do Dashboard (%s): %r", nome, filtros)
     return list(colecao.aggregate(pipeline))
@@ -358,10 +354,7 @@ def resumo_dashboard(colecao, periodo, abrangencia, inicio=None, fim=None,
         criterio = {"categoria": categoria}
         if arquivos is not None:
             criterio["arquivo_origem"] = {"$in": arquivos}
-        # Sem limites de data, o MongoDB recebe somente categoria e arquivo,
-        # permitindo agregar o conjunto inteiro selecionado.
         if data:
-            # Linhas de total sem data não devem ser somadas junto com os dias.
             criterio_data = {"$type": "string", "$ne": ""}
             criterio_data.update(faixa_de_datas)
             criterio["dados_tratados.data"] = criterio_data
@@ -472,6 +465,64 @@ def resumo_dashboard(colecao, periodo, abrangencia, inicio=None, fim=None,
         )
     ]
 
+    match_semana = {
+        **filtro(categoria_fx),
+        "dados_tratados.faixa_horaria": {"$type": "string", "$ne": ""},
+    }
+    if linhas_selecionadas:
+        match_semana["$and"] = [
+            {"dados_tratados.linha": {"$type": "string", "$ne": ""}},
+            {"dados_tratados.linha": {"$in": linhas_selecionadas}},
+        ]
+    pipeline_semana = [
+        {"$match": match_semana},
+        *_estagios_dias_semana(dias_semana),
+        _estagio_hora_dashboard(),
+    ]
+    if hora_inicio is not None:
+        pipeline_semana.append(
+            {"$match": {"_hora_dashboard": {"$gte": hora_inicio}}}
+        )
+    if hora_fim is not None:
+        pipeline_semana.append(
+            {"$match": {"_hora_dashboard": {"$lte": hora_fim}}}
+        )
+    pipeline_semana.extend([
+        {"$addFields": {"_data_semana": {"$dateFromString": {
+            "dateString": {"$substrBytes": ["$dados_tratados.data", 0, 10]},
+            "format": "%Y-%m-%d", "onError": None, "onNull": None,
+        }}}},
+        {"$match": {"_data_semana": {"$ne": None}}},
+        {"$group": {
+            "_id": {
+                "dia": {"$dayOfWeek": "$_data_semana"},
+                "data": {"$dateToString": {
+                    "format": "%Y-%m-%d", "date": "$_data_semana",
+                }},
+            },
+            "viagens_dia": {"$sum": "$dados_tratados.numero_viagens"},
+        }},
+        {"$group": {
+            "_id": "$_id.dia",
+            "total_viagens": {"$sum": "$viagens_dia"},
+            "media_viagens": {"$avg": "$viagens_dia"},
+            "dias_com_dados": {"$sum": 1},
+        }},
+        {"$sort": {"_id": 1}},
+    ])
+    semana_bruta = _executar_pipeline_dashboard(
+        colecao, "média por dia da semana", pipeline_semana,
+    )
+    dias_semana_resumo = [
+        {
+            "dia_semana": (item["_id"] + 5) % 7 + 1,
+            "media_viagens": round(item["media_viagens"], 1),
+            "total_viagens": item["total_viagens"],
+            "dias_com_dados": item["dias_com_dados"],
+        }
+        for item in semana_bruta
+    ]
+
     categoria_linhas = "fxhr" if hora_inicio is not None else "linhas"
     match_linhas = filtro(categoria_linhas)
     condicoes_linha = [
@@ -560,6 +611,7 @@ def resumo_dashboard(colecao, periodo, abrangencia, inicio=None, fim=None,
             "dias_com_dados": dias_com_dados,
         },
         "evolucao": evolucao,
+        "dias_semana": dias_semana_resumo,
         "faixas_horarias": faixas,
         "linhas": linhas,
     }

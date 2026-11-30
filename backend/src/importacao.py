@@ -40,8 +40,6 @@ class DocumentoImportado(BaseModel):
 
 
 class LeitorTabelasHTML(HTMLParser):
-    """Emite linhas de tabelas de dados sem guardar o HTML inteiro."""
-
     def __init__(self):
         super().__init__(convert_charrefs=True)
         self.linhas = []
