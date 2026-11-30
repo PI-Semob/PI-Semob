@@ -309,6 +309,38 @@ class _AdminPageState extends State<AdminPage> {
     }
   }
 
+  Future<void> _confirmarExclusaoDados(ArquivoAdministrado arquivo) async {
+    final confirmar = await showDialog<bool>(
+      context: context,
+      builder: (contexto) => AlertDialog(
+        title: const Text('Remover dados deste relatório?'),
+        content: Text(
+          'Serão excluídos ${arquivo.quantidade} registros associados ao '
+          'arquivo ${_nomeArquivoExibicao(arquivo.arquivoOrigem)}. '
+          'Esta ação não pode ser desfeita.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(contexto).pop(false),
+            child: const Text('Cancelar'),
+          ),
+          FilledButton.tonal(
+            onPressed: () => Navigator.of(contexto).pop(true),
+            child: const Text('Remover dados'),
+          ),
+        ],
+      ),
+    );
+    if (confirmar != true) return;
+    try {
+      final excluidos = await _service.excluirDados(arquivo.arquivoOrigem);
+      await _carregar();
+      _mensagem('$excluidos registros removidos.');
+    } on AdminException catch (erro) {
+      _mensagem(erro.mensagem);
+    }
+  }
+
   void _mensagem(String texto) {
     if (!mounted) return;
     ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(texto)));
@@ -465,8 +497,179 @@ class _AdminPageState extends State<AdminPage> {
     );
   }
 
+  Widget _secaoDados() {
+    return Card(
+      clipBehavior: Clip.antiAlias,
+      child: Padding(
+        padding: const EdgeInsets.all(16),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            const Text(
+              'Dados importados',
+              style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold),
+            ),
+            const SizedBox(height: 4),
+            const Text(
+              'Confira o período e o tipo de relatório antes de excluir os registros.',
+            ),
+            const Divider(height: 24),
+            if (_arquivos.isEmpty)
+              const Padding(
+                padding: EdgeInsets.all(12),
+                child: Text('Nenhum dado importado encontrado.'),
+              )
+            else
+              ..._arquivos.map(_cartaoArquivo),
+          ],
+        ),
+      ),
+    );
+  }
 
-  Widget _secaoDados() => const SizedBox.shrink();
+  Widget _cartaoArquivo(ArquivoAdministrado arquivo) {
+    final nomeArquivo = _nomeArquivoExibicao(arquivo.arquivoOrigem);
+    final inicio = _formatarData(arquivo.periodoInicial);
+    final fim = _formatarData(arquivo.periodoFinal);
+    final periodo = arquivo.periodoInicial == null && arquivo.periodoFinal == null
+        ? 'Período não informado'
+        : '$inicio a $fim';
+    final categorias = arquivo.categorias.isEmpty
+        ? const ['Tipo de relatório não informado']
+        : arquivo.categorias.map(_nomeCategoria).toList();
+
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 10),
+      child: DecoratedBox(
+        decoration: BoxDecoration(
+          color: const Color(0xFFF6F9FC),
+          borderRadius: BorderRadius.circular(12),
+          border: Border.all(color: const Color(0xFFE1EAF3)),
+        ),
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(14, 12, 8, 12),
+          child: Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Container(
+                width: 42,
+                height: 42,
+                decoration: BoxDecoration(
+                  color: const Color(0xFFE5EFF8),
+                  borderRadius: BorderRadius.circular(10),
+                ),
+                child: const Icon(
+                  Icons.insert_drive_file_outlined,
+                  color: Color(0xFF173F68),
+                ),
+              ),
+              const SizedBox(width: 12),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Tooltip(
+                      message: nomeArquivo,
+                      child: Text(
+                        nomeArquivo,
+                        maxLines: 2,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(fontWeight: FontWeight.w700),
+                      ),
+                    ),
+                    const SizedBox(height: 7),
+                    Wrap(
+                      spacing: 6,
+                      runSpacing: 2,
+                      children: [
+                        _etiquetaDados(
+                          Icons.table_rows_outlined,
+                          '${arquivo.quantidade} registros',
+                        ),
+                        _etiquetaDados(Icons.calendar_month_outlined, periodo),
+                        ...categorias.map(
+                          (categoria) => _etiquetaDados(
+                            Icons.folder_open_outlined,
+                            categoria,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ],
+                ),
+              ),
+              IconButton(
+                tooltip: 'Remover dados deste arquivo',
+                onPressed: () => _confirmarExclusaoDados(arquivo),
+                icon: const Icon(Icons.delete_outline),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _etiquetaDados(IconData icone, String texto) {
+    return Chip(
+      avatar: Icon(icone, size: 16, color: const Color(0xFF42627F)),
+      label: Text(texto),
+      visualDensity: VisualDensity.compact,
+      backgroundColor: Colors.white,
+      side: const BorderSide(color: Color(0xFFE1EAF3)),
+      padding: EdgeInsets.zero,
+    );
+  }
+
+  String _nomeArquivoExibicao(String caminho) {
+    final partes = caminho
+        .replaceAll('\\', '/')
+        .split('/')
+        .where((parte) => parte.isNotEmpty)
+        .toList();
+    return partes.isEmpty ? caminho : partes.last;
+  }
+
+  String _formatarData(String? valor) {
+    final texto = valor?.trim() ?? '';
+    if (texto.isEmpty) return '—';
+
+    final data = RegExp(r'^(\d{4})-(\d{2})(?:-(\d{2}))?')
+        .firstMatch(texto);
+    if (data == null) return texto;
+
+    final ano = data.group(1)!;
+    final mes = data.group(2)!;
+    final dia = data.group(3);
+    return dia == null ? '$mes/$ano' : '$dia/$mes/$ano';
+  }
+
+  String _nomeCategoria(String categoria) {
+    const nomes = {
+      'fcv': 'Cumprimento de viagens (FCV)',
+      'resumo_fxhr': 'Resumo de horários',
+      'fxhr': 'Faixas de horário',
+      'linhas': 'Linhas de ônibus',
+      'viag_ninic': 'Viagens não iniciadas',
+      'viag_nrealiz': 'Viagens não realizadas',
+      'viag_nterm': 'Viagens não concluídas',
+      'viagens': 'Viagens',
+      'passageiros': 'Passageiros',
+      'saldos': 'Saldos',
+      'resumo_geral': 'Resumo geral',
+      'padrao': 'Outros relatórios',
+    };
+    final nome = nomes[categoria.toLowerCase()];
+    if (nome != null) return nome;
+
+    return categoria
+        .replaceAll('_', ' ')
+        .split(' ')
+        .map((parte) => parte.isEmpty
+            ? parte
+            : '${parte[0].toUpperCase()}${parte.substring(1)}')
+        .join(' ');
+  }
 
   Widget _selo(String texto) {
     return Chip(
