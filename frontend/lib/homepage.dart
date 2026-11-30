@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 
+import 'admin_page.dart';
 import 'auth_service.dart';
 import 'dashboard_page.dart';
 import 'login.dart';
@@ -168,6 +169,8 @@ class _HomePageState extends State<HomePage> {
               _itemMenu(0, Icons.dashboard_outlined, 'Dashboard'),
               _itemMenu(1, Icons.directions_bus_outlined, 'Importação'),
               _itemMenu(2, Icons.analytics_outlined, 'Relatórios'),
+              if (widget.usuario.isAdmin)
+                _itemMenu(3, Icons.admin_panel_settings_outlined, 'Administração'),
             ],
           ),
         ),
@@ -195,6 +198,10 @@ class _HomePageState extends State<HomePage> {
                             accessToken: widget.accessToken,
                           )
                       : const SizedBox.shrink(),
+                  if (widget.usuario.isAdmin)
+                    _secoesVisitadas.contains(3)
+                        ? AdminPage(accessToken: widget.accessToken ?? '')
+                        : const SizedBox.shrink(),
                 ],
               ),
             ),
@@ -267,6 +274,15 @@ class _HomePageState extends State<HomePage> {
                         _topico(1, Icons.directions_bus_outlined, 'Importação', desktop: true),
                         const SizedBox(width: 10),
                         _topico(2, Icons.analytics_outlined, 'Relatórios', desktop: true),
+                        if (widget.usuario.isAdmin) ...[
+                          const SizedBox(width: 10),
+                          _topico(
+                            3,
+                            Icons.admin_panel_settings_outlined,
+                            'Administração',
+                            desktop: true,
+                          ),
+                        ],
                       ],
                     ),
                   ),
