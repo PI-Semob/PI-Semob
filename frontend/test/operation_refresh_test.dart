@@ -52,6 +52,8 @@ void main() {
           localPosition: Offset.zero,
           globalPosition: Offset.zero,
         ));
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 200));
         await tester.pumpAndSettle();
 
         expect(atualizacoes, inseridos > 0 ? 1 : 0);

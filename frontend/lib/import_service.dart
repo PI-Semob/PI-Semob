@@ -61,12 +61,22 @@ class ImportacaoService {
       final resposta = await http.Response.fromStream(envio);
       Map<String, dynamic> corpo = {};
       try { corpo = jsonDecode(utf8.decode(resposta.bodyBytes)) as Map<String, dynamic>; }
-      on FormatException { /* A mensagem padrão abaixo atende resposta malformada. */ }
-      on TypeError { /* A mensagem padrão abaixo atende resposta malformada. */ }
+      on FormatException {}
+      on TypeError {}
       if (resposta.statusCode == 409) {
         throw const ImportacaoException('Este arquivo já foi importado no sistema!', statusCode: 409);
       }
       final detalhe = corpo['detail'];
+      if (detalhe is Map<String, dynamic>) {
+        final mensagem = detalhe['mensagem'] as String? ?? 'Falha na importação.';
+        final parcial = detalhe['resultado'] as Map<String, dynamic>?;
+        final inseridos = parcial?['inseridos'] is int ? parcial!['inseridos'] as int : 0;
+        throw ImportacaoException(
+          inseridos > 0 ? '$mensagem (Inseridos: $inseridos)' : mensagem,
+          inseridosParcial: inseridos,
+          statusCode: resposta.statusCode,
+        );
+      }
       if (detalhe is String) throw ImportacaoException(detalhe, statusCode: resposta.statusCode);
       throw ImportacaoException('Falha na importação (HTTP ${resposta.statusCode}).', statusCode: resposta.statusCode);
     }
@@ -75,8 +85,20 @@ class ImportacaoService {
     try {
       await for (final linha in utf8.decoder.bind(envio.stream)
           .transform(const LineSplitter()).timeout(const Duration(minutes: 15))) {
-        if (!linha.startsWith('data:')) continue;
-        final evento = jsonDecode(linha.substring(5).trim()) as Map<String, dynamic>;
+        Map<String, dynamic> evento;
+        if (linha.startsWith('data:')) {
+          evento = jsonDecode(linha.substring(5).trim()) as Map<String, dynamic>;
+        } else {
+          try {
+            evento = jsonDecode(linha.trim()) as Map<String, dynamic>;
+          } catch (_) {
+            continue;
+          }
+        }
+        if (evento.containsKey('arquivo')) {
+          resultado = evento;
+          break;
+        }
         switch (evento['tipo']) {
           case 'progresso':
             onProgresso?.call(evento['mensagem'] as String? ?? 'Processando ZIP...',

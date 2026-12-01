@@ -2,7 +2,6 @@ import 'dart:async';
 import 'dart:typed_data';
 
 import 'package:cross_file/cross_file.dart';
-import 'package:crypto/crypto.dart';
 import 'package:desktop_drop/desktop_drop.dart';
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
@@ -28,6 +27,7 @@ class _OperationPageState extends State<OperationPage> {
   String? _erro;
   bool _concluido = false;
   String? _ultimoZip;
+  ResultadoImportacao? _resultado;
 
   @override
   void initState() {
@@ -72,8 +72,12 @@ class _OperationPageState extends State<OperationPage> {
       return;
     }
     final arquivo = arquivos.single;
+    final nome = arquivo.name.isNotEmpty
+        ? arquivo.name
+        : arquivo.path.split(RegExp(r'[/\\]')).last;
     try {
-      await _importar(arquivo.name, await arquivo.length(), arquivo.openRead());
+      final bytes = await arquivo.readAsBytes();
+      await _importar(nome, bytes.length, Stream.value(bytes));
     } catch (_) {
       if (mounted) {
         setState(() => _erro = 'Não foi possível ler o arquivo arrastado.');
@@ -135,14 +139,6 @@ class _OperationPageState extends State<OperationPage> {
     });
     try {
       final bytes = await _lerArquivo(conteudo, tamanho);
-      final hash = sha256.convert(bytes).toString();
-      if (hash == _ultimoZip) {
-        if (mounted) {
-          setState(() => _erro = 'Este arquivo já foi importado no sistema!');
-        }
-        return;
-      }
-
       if (mounted) setState(() {
         _progresso = 0.3;
         _status = 'Conferindo o arquivo no servidor...';
@@ -162,7 +158,7 @@ class _OperationPageState extends State<OperationPage> {
       if (mounted) {
         setState(() {
           _concluido = true;
-          _ultimoZip = hash;
+          _resultado = resultado;
         });
         if (resultado.inseridos > 0) widget.onDataImported?.call();
       }
@@ -320,9 +316,72 @@ class _OperationPageState extends State<OperationPage> {
                       style: const TextStyle(color: Color(0xFFB42318))),
                   const SizedBox(height: 18),
                 ],
+                if (_resultado != null) ...[
+                  _painelResultado(_resultado!),
+                  const SizedBox(height: 18),
+                ],
               ],
             ),
           ),
+        ),
+      ),
+    );
+  }
+
+  Widget _painelResultado(ResultadoImportacao resultado) {
+    return Card(
+      elevation: 0,
+      color: Colors.white,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(12),
+        side: const BorderSide(color: Color(0xFFD2E0F0)),
+      ),
+      child: Padding(
+        padding: const EdgeInsets.all(18),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(
+              'Importação de ${resultado.arquivo}',
+              style: const TextStyle(
+                fontSize: 16,
+                fontWeight: FontWeight.bold,
+                color: Color(0xFF172554),
+              ),
+            ),
+            const SizedBox(height: 8),
+            Text(
+              'Arquivos processados: ${resultado.arquivosProcessados} · '
+              'Arquivos rejeitados: ${resultado.arquivosRejeitados}',
+              style: const TextStyle(fontSize: 13, color: Color(0xFF334155)),
+            ),
+            const SizedBox(height: 4),
+            Text(
+              'Registros inseridos: ${resultado.inseridos} · '
+              'Ignorados por duplicidade: ${resultado.ignorados} · '
+              'Rejeitados: ${resultado.rejeitados}',
+              style: const TextStyle(fontSize: 13, color: Color(0xFF334155)),
+            ),
+            if (resultado.detalhes.isNotEmpty) ...[
+              const SizedBox(height: 8),
+              ExpansionTile(
+                title: const Text('Detalhes por arquivo', style: TextStyle(fontSize: 14)),
+                children: resultado.detalhes.map((detalhe) {
+                  final avisos =
+                      (detalhe['avisos'] as List<dynamic>? ?? []).join('; ');
+                  return ListTile(
+                    title: Text(detalhe['arquivo'] as String? ?? ''),
+                    subtitle: Text(
+                      '${detalhe['categoria']}: ${detalhe['inseridos']} inseridos, '
+                      '${detalhe['ignorados']} ignorados, '
+                      '${detalhe['rejeitados']} rejeitados'
+                      '${avisos.isEmpty ? '' : '\n$avisos'}',
+                    ),
+                  );
+                }).toList(),
+              ),
+            ],
+          ],
         ),
       ),
     );

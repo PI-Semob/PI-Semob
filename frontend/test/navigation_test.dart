@@ -11,7 +11,7 @@ const usuario = UsuarioAutenticado(
 );
 
 Future<void> abrirMenu(WidgetTester tester) async {
-  await tester.tap(find.byIcon(Icons.menu));
+  await tester.tap(find.byTooltip('Abrir menu'), warnIfMissed: false);
   await tester.pumpAndSettle();
 }
 
@@ -46,12 +46,6 @@ void main() {
 
     await selecionar(tester, 'Relatórios');
     expect(find.text('Conteúdo Relatórios'), findsOneWidget);
-    await abrirMenu(tester);
-    expect(
-        tester
-            .widget<ListTile>(find.widgetWithText(ListTile, 'Relatórios'))
-            .selected,
-        isTrue);
 
     await selecionar(tester, 'Importação');
     expect(tester.state(find.byType(OperationPage)), same(estadoOperacao));

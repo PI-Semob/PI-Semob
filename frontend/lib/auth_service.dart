@@ -35,11 +35,17 @@ class UsuarioAutenticado {
     required this.id,
     required this.nome,
     required this.email,
+    this.papel = 'gestor',
+    this.ativo = true,
   });
 
   final String id;
   final String nome;
   final String email;
+  final String papel;
+  final bool ativo;
+
+  bool get isAdmin => papel == 'admin';
 }
 
 class LoginResult {
@@ -73,6 +79,8 @@ class AuthService {
   static const _chaveUsuarioId = 'usuario_id';
   static const _chaveUsuarioNome = 'usuario_nome';
   static const _chaveUsuarioEmail = 'usuario_email';
+  static const _chaveUsuarioPapel = 'usuario_papel';
+  static const _chaveUsuarioAtivo = 'usuario_ativo';
 
   Future<void> salvarSessao(LoginResult resultado) async {
     final preferencias = await SharedPreferences.getInstance();
@@ -80,6 +88,8 @@ class AuthService {
     await preferencias.setString(_chaveUsuarioId, resultado.usuario.id);
     await preferencias.setString(_chaveUsuarioNome, resultado.usuario.nome);
     await preferencias.setString(_chaveUsuarioEmail, resultado.usuario.email);
+    await preferencias.setString(_chaveUsuarioPapel, resultado.usuario.papel);
+    await preferencias.setBool(_chaveUsuarioAtivo, resultado.usuario.ativo);
   }
 
   Future<SessaoSalva?> carregarSessao() async {
@@ -88,6 +98,8 @@ class AuthService {
     final id = preferencias.getString(_chaveUsuarioId);
     final nome = preferencias.getString(_chaveUsuarioNome);
     final email = preferencias.getString(_chaveUsuarioEmail);
+    final papel = preferencias.getString(_chaveUsuarioPapel) ?? 'gestor';
+    final ativo = preferencias.getBool(_chaveUsuarioAtivo) ?? true;
     if (token == null ||
         token.isEmpty ||
         id == null ||
@@ -98,7 +110,13 @@ class AuthService {
     }
     return SessaoSalva(
       accessToken: token,
-      usuario: UsuarioAutenticado(id: id, nome: nome, email: email),
+      usuario: UsuarioAutenticado(
+        id: id,
+        nome: nome,
+        email: email,
+        papel: papel,
+        ativo: ativo,
+      ),
     );
   }
 
@@ -108,6 +126,8 @@ class AuthService {
     await preferencias.remove(_chaveUsuarioId);
     await preferencias.remove(_chaveUsuarioNome);
     await preferencias.remove(_chaveUsuarioEmail);
+    await preferencias.remove(_chaveUsuarioPapel);
+    await preferencias.remove(_chaveUsuarioAtivo);
   }
 
   Future<String> cadastrar({
@@ -177,6 +197,8 @@ class AuthService {
         id: usuario['id'] as String,
         nome: usuario['nome'] as String,
         email: usuario['email'] as String,
+        papel: usuario['papel'] as String? ?? 'gestor',
+        ativo: usuario['ativo'] as bool? ?? true,
       ),
     );
   }
